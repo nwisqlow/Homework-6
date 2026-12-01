@@ -1,0 +1,1082 @@
+---
+title: "hw6"
+format: html
+editor: visual
+---
+
+# **Problem 1: Rcpp - Sample Skewness**
+
+```{r}
+library(Rcpp)
+library(microbenchmark)
+```
+
+**1(a).**
+
+```{r}
+#' Calculate sample skewness using Rcpp
+#'
+#' @param v A numeric vector containing at least two finite
+#'   observations and having nonzero variance.
+#' @return A numeric value representing the sample skewness.
+
+cppFunction("
+double C_skewness(NumericVector v) {
+  double sum = 0;
+
+  // Calculate the sample mean
+  for (int i = 0; i < v.length(); ++i) {
+    sum += v[i];
+  }
+  double v_mean = sum / v.length();
+
+  // Initialize the sums of centered powers
+  double sum2 = 0;
+  double sum3 = 0;
+
+  // Calculate the second and third centered powers
+  for (int i = 0; i < v.length(); ++i) {
+    double diff = v[i] - v_mean;
+    sum2 += diff * diff;
+    sum3 += diff * diff * diff;
+  }
+
+  // Calculate the second and third central moments
+  double m2 = sum2 / v.length();
+  double m3 = sum3 / v.length();
+
+  // Calculate and return sample skewness
+  return(m3 / std::pow(m2, 1.5));
+}")
+```
+
+**1(b).**
+
+```{r}
+#' Calculate sample skewness using base R
+#'
+#' @param x A numeric vector containing at least two finite
+#'   observations and having nonzero variance.
+#' @return A numeric value representing the sample skewness.
+
+R_skewness <- function(x) {
+  
+  # Calculate the sample mean
+  x_mean <- mean(x)
+  
+  # Center the observations
+  diff <- x - x_mean
+  
+  # Calculate the second and third central moments
+  m2 <- mean(diff^2)
+  m3 <- mean(diff^3)
+  
+  # Return the sample skewness
+  m3 / m2^1.5
+}
+```
+
+The `R_skewness()` function performs the same calculation using base R. It uses vectorized operations to center the observations and calculate the second and third central moments. Both functions follow the same mathematical definition of sample skewness.
+
+**1(c).**
+
+```{r}
+# Generate a random numeric vector
+set.seed(506)
+x <- rnorm(1000)
+
+# Calculate sample skewness using both functions
+cpp_result <- C_skewness(x)
+r_result <- R_skewness(x)
+
+# Display the results
+cpp_result
+r_result
+
+# Compare the two results
+all.equal(cpp_result, r_result)
+```
+
+The two functions produce numerically equivalent results, as confirmed by `all.equal()`. This indicates that the Rcpp implementation and the base R implementation are consistent for the generated sample.
+
+**1(d).**
+
+```{r}
+# Generate numeric vectors of different lengths
+set.seed(506)
+
+x_small <- rnorm(10^3)
+x_medium <- rnorm(10^5)
+x_large <- rnorm(10^6)
+```
+
+```{r}
+# Benchmark for n = 1,000
+bench_small <- microbenchmark(
+  Rcpp = C_skewness(x_small),
+  Base_R = R_skewness(x_small),
+  times = 100L,
+  unit = "ms"
+)
+
+# Benchmark for n = 100,000
+bench_medium <- microbenchmark(
+  Rcpp = C_skewness(x_medium),
+  Base_R = R_skewness(x_medium),
+  times = 100L,
+  unit = "ms"
+)
+
+# Benchmark for n = 1,000,000
+bench_large <- microbenchmark(
+  Rcpp = C_skewness(x_large),
+  Base_R = R_skewness(x_large),
+  times = 100L,
+  unit = "ms"
+)
+
+bench_small
+bench_medium
+bench_large
+```
+
+```{r}
+#' Summarize benchmark results
+#'
+#' @param benchmark A microbenchmark object.
+#' @param n The length of the input vector.
+#' @return A data frame containing runtime statistics
+#'   and the median speedup ratio.
+
+summarize_benchmark <- function(benchmark, n) {
+  
+  # Extract benchmark statistics in milliseconds
+  results <- summary(benchmark, unit = "ms")
+  
+  cpp <- results[results$expr == "Rcpp", ]
+  base_r <- results[results$expr == "Base_R", ]
+  
+  # Calculate the speedup ratio
+  speedup <- base_r$median / cpp$median
+  
+  # Return the summary table
+  data.frame(
+    n = n,
+    Rcpp_mean_ms = cpp$mean,
+    Base_R_mean_ms = base_r$mean,
+    Rcpp_median_ms = cpp$median,
+    Base_R_median_ms = base_r$median,
+    Speedup = speedup
+  )
+}
+```
+
+```{r}
+# Combine the benchmark results
+benchmark_results <- rbind(
+  summarize_benchmark(bench_small, 10^3),
+  summarize_benchmark(bench_medium, 10^5),
+  summarize_benchmark(bench_large, 10^6)
+)
+
+# Display the final table
+print(benchmark_results, digits = 5, row.names = FALSE)
+```
+
+**1(e).**
+
+The benchmark results show that Rcpp improves computational performance for all three vector lengths. Based on the median execution times, the Rcpp implementation is approximately 7.17, 6.50, and 8.79 times faster than the base R implementation for vector lengths of 1,000, 100,000, and 1,000,000, respectively.
+
+Although both implementations have a time complexity of O(n), the Rcpp function computes the second and third central moments within a single loop without creating large intermediate vectors, reducing memory allocation and computational overhead.
+
+The performance advantage does not increase monotonically with vector length, but it is greatest for the largest vector. The difference in execution time also becomes larger as the vector length increases.
+
+# **Problem 2 - Expanding on `waldCI`**
+
+**2(a).**
+
+```{r}
+# Load the waldCI class and methods from Homework 5
+source("waldCI.R")
+
+# Load the parallel computing package
+library(parallel)
+```
+
+```{r}
+# Define a subclass of waldCI for bootstrap confidence intervals
+setClass(
+  "bootstrapWaldCI",
+  contains = "waldCI",
+  slots = c(
+    data = "data.frame",
+    fun = "function",
+    reps = "numeric",
+    compute = "character"
+  )
+)
+```
+
+```{r}
+# Validate the additional slots of bootstrapWaldCI
+setValidity("bootstrapWaldCI", function(object) {
+  
+  # Check the number of observations
+  if (nrow(object@data) < 2L) {
+    return("The data must contain at least two observations.")
+  }
+  
+  # Check the number of bootstrap replications
+  if (length(object@reps) != 1L ||
+      !is.finite(object@reps) ||
+      object@reps < 2 ||
+      object@reps != floor(object@reps)) {
+    return("reps must be an integer greater than or equal to 2.")
+  }
+  
+  # Check the computing method
+  if (length(object@compute) != 1L ||
+      !object@compute %in% c("serial", "parallel")) {
+    return("compute must be either serial or parallel.")
+  }
+  
+  TRUE
+})
+```
+
+```{r}
+#' Generate bootstrap estimates
+#'
+#' @param fun A function that returns a numeric scalar.
+#' @param data A data frame containing the original observations.
+#' @param reps The number of bootstrap replications.
+#' @param compute The computing method: serial or parallel.
+#' @return A numeric vector of bootstrap estimates.
+
+bootstrap_estimates <- function(fun, data, reps, compute) {
+  
+  # Define one bootstrap replication
+  boot_once <- function(i, data, stat_fun) {
+    
+    n <- nrow(data)
+    
+    # Sample row indices with replacement
+    indices <- sample.int(n, size = n, replace = TRUE)
+    
+    # Create a bootstrap sample
+    boot_data <- data[indices, , drop = FALSE]
+    
+    # Calculate the statistic
+    result <- stat_fun(boot_data)
+    
+    # Validate the returned statistic
+    if (!is.numeric(result) ||
+        length(result) != 1L ||
+        !is.finite(result)) {
+      stop("fun must return a finite numeric scalar.")
+    }
+    
+    return(result)
+  }
+  
+  if (compute == "serial") {
+    
+    # Perform bootstrap replications sequentially
+    results <- lapply(
+      seq_len(reps),
+      boot_once,
+      data = data,
+      stat_fun = fun
+    )
+    
+  } else {
+    
+    # Create a socket cluster with two workers
+    cl <- parallel::makeCluster(2L, type = "PSOCK")
+    
+    # Stop the cluster when the function exits
+    on.exit(parallel::stopCluster(cl), add = TRUE)
+    
+    # Initialize independent random number streams
+    parallel::clusterSetRNGStream(
+      cl,
+      iseed = sample.int(.Machine$integer.max, 1L)
+    )
+    
+    # Perform bootstrap replications in parallel
+    results <- parallel::parLapply(
+      cl,
+      seq_len(reps),
+      fun = boot_once,
+      data = data,
+      stat_fun = fun
+    )
+  }
+  
+  # Convert the results to a numeric vector
+  return(unlist(results, use.names = FALSE))
+}
+```
+
+```{r}
+#' Construct a bootstrap Wald confidence interval
+#'
+#' @param fun A function that returns a numeric scalar.
+#' @param data A data frame containing the original observations.
+#' @param reps The number of bootstrap replications.
+#' @param level The confidence level, with a default of 0.95.
+#' @param compute The computing method: serial or parallel.
+#' @return A bootstrapWaldCI object.
+
+makeBootstrapCI <- function(fun, data, reps,
+                            level = 0.95,
+                            compute = "serial") {
+  
+  # Validate the function and data
+  if (!is.function(fun)) {
+    stop("fun must be a function.")
+  }
+  
+  if (!is.data.frame(data) || nrow(data) < 2L) {
+    stop("data must be a data frame with at least two rows.")
+  }
+  
+  # Validate the number of bootstrap replications
+  if (!is.numeric(reps) ||
+      length(reps) != 1L ||
+      !is.finite(reps) ||
+      reps < 2 ||
+      reps != floor(reps)) {
+    stop("reps must be an integer greater than or equal to 2.")
+  }
+  
+  # Validate the confidence level
+  if (!is.numeric(level) ||
+      length(level) != 1L ||
+      !is.finite(level) ||
+      level <= 0 || level >= 1) {
+    stop("level must be between 0 and 1.")
+  }
+  
+  # Validate the computing method
+  if (!is.character(compute) ||
+      length(compute) != 1L ||
+      !compute %in% c("serial", "parallel")) {
+    stop("compute must be either serial or parallel.")
+  }
+  
+  # Calculate the point estimate from the original data
+  estimate <- fun(data)
+  
+  if (!is.numeric(estimate) ||
+      length(estimate) != 1L ||
+      !is.finite(estimate)) {
+    stop("fun must return a finite numeric scalar.")
+  }
+  
+  # Generate bootstrap estimates
+  boot_results <- bootstrap_estimates(
+    fun = fun,
+    data = data,
+    reps = reps,
+    compute = compute
+  )
+  
+  # Estimate the standard error
+  boot_se <- sd(boot_results)
+  
+  # Construct the parent waldCI object
+  parent_ci <- makeWaldCI(
+    level = level,
+    mean = estimate,
+    stern = boot_se
+  )
+  
+  # Construct the bootstrapWaldCI object
+  object <- new(
+    "bootstrapWaldCI",
+    parent_ci,
+    data = data,
+    fun = fun,
+    reps = reps,
+    compute = compute
+  )
+  
+  # Validate and return the object
+  validObject(object)
+  
+  return(object)
+}
+```
+
+```{r}
+#' Perform a new bootstrap using an existing object
+#'
+#' @param object A bootstrapWaldCI object.
+#' @return A new bootstrapWaldCI object.
+
+setGeneric("rebootstrap", function(object) {
+  standardGeneric("rebootstrap")
+})
+
+setMethod(
+  "rebootstrap",
+  "bootstrapWaldCI",
+  function(object) {
+    
+    # Repeat the bootstrap using the stored information
+    makeBootstrapCI(
+      fun = object@fun,
+      data = object@data,
+      reps = object@reps,
+      level = object@level,
+      compute = object@compute
+    )
+  }
+)
+
+```
+
+```{r}
+# Display a bootstrap confidence interval
+setMethod("show", "bootstrapWaldCI", function(object) {
+  
+  cat("Bootstrap Wald Confidence Interval\n")
+  cat("Bootstrap replications:", object@reps, "\n")
+  cat("Computing method:", object@compute, "\n")
+  cat("Confidence level:", object@level, "\n")
+  cat("Point estimate:", object@mean, "\n")
+  cat("Bootstrap standard error:", object@stern, "\n")
+  cat("Interval: [", object@lb, ", ",
+      object@ub, "]\n", sep = "")
+})
+```
+
+The `bootstrapWaldCI` class inherits the confidence interval slots and applicable methods from the `waldCI` class. Four additional slots store the original data, the statistic function, the number of bootstrap replications, and the computing method. The constructor estimates the standard error from the bootstrap distribution and constructs a Wald confidence interval centered at the statistic calculated from the original data. Both serial and socket-based parallel computing are supported. The `rebootstrap()` method uses the stored information to perform a new bootstrap.
+
+**2(b).**
+
+```{r}
+# Construct a bootstrap CI for the mean of y
+set.seed(506)
+
+ci1 <- makeBootstrapCI(
+  function(x) mean(x$y),
+  ggplot2::diamonds,
+  reps = 1000
+)
+
+# Display the bootstrap confidence interval
+ci1
+
+# Perform a new bootstrap
+rebootstrap(ci1)
+```
+
+```{r}
+# Measure serial execution times
+serial_time_b <- replicate(3, {
+  
+  set.seed(506)
+  
+  system.time(
+    makeBootstrapCI(
+      function(x) mean(x$y),
+      ggplot2::diamonds,
+      reps = 1000,
+      compute = "serial"
+    )
+  )[["elapsed"]]
+})
+
+# Measure parallel execution times
+parallel_time_b <- replicate(3, {
+  
+  set.seed(506)
+  
+  system.time(
+    makeBootstrapCI(
+      function(x) mean(x$y),
+      ggplot2::diamonds,
+      reps = 1000,
+      compute = "parallel"
+    )
+  )[["elapsed"]]
+})
+```
+
+```{r}
+# Summarize the benchmark results
+benchmark_b <- data.frame(
+  Method = c("Serial", "Parallel"),
+  Mean_seconds = c(
+    mean(serial_time_b),
+    mean(parallel_time_b)
+  ),
+  Median_seconds = c(
+    median(serial_time_b),
+    median(parallel_time_b)
+  )
+)
+
+# Calculate the parallel speedup
+speedup_b <- median(serial_time_b) /
+  median(parallel_time_b)
+
+# Display the results
+print(benchmark_b, digits = 5, row.names = FALSE)
+
+speedup_b
+```
+
+Both the original bootstrap and the `rebootstrap()` method produce the same point estimate of 5.734526, since the point estimate is calculated from the original dataset. However, the bootstrap standard errors differ slightly (0.005061 and 0.004915), resulting in slightly different confidence intervals. This is expected because `rebootstrap()` generates a new set of random bootstrap samples. The results demonstrate that both methods work as intended.
+
+The serial method has a median execution time of 4.64 seconds, while the parallel method takes 19.90 seconds. The resulting speedup is approximately 0.233, indicating that parallel computing is slower than serial computing in this example. Although the `diamonds` dataset is relatively large, calculating the sample mean is computationally inexpensive. The additional overhead of creating workers, transferring data, and collecting results likely outweighs the benefits of parallel execution. Therefore, serial computing is more efficient for this particular bootstrap task under the current implementation.
+
+**2(c).**
+
+```{r}
+#' Extract the coefficient of disp from a linear model
+#'
+#' @param data A data frame containing mpg, cyl, disp, and wt.
+#' @return The estimated regression coefficient of disp.
+
+dispCoef <- function(data) {
+  
+  # Fit the linear regression model
+  model <- lm(
+    mpg ~ cyl + disp + wt,
+    data = data
+  )
+  
+  # Extract the coefficient of disp
+  return(unname(coef(model)["disp"]))
+}
+```
+
+```{r}
+# Construct a bootstrap CI for the coefficient of disp
+set.seed(506)
+
+ci2 <- makeBootstrapCI(
+  dispCoef,
+  mtcars,
+  reps = 1000
+)
+
+# Display the bootstrap confidence interval
+ci2
+
+# Perform a new bootstrap
+rebootstrap(ci2)
+```
+
+```{r}
+# Measure serial execution times
+serial_time_c <- replicate(3, {
+  
+  set.seed(506)
+  
+  system.time(
+    makeBootstrapCI(
+      dispCoef,
+      mtcars,
+      reps = 1000,
+      compute = "serial"
+    )
+  )[["elapsed"]]
+})
+
+# Measure parallel execution times
+parallel_time_c <- replicate(3, {
+  
+  set.seed(506)
+  
+  system.time(
+    makeBootstrapCI(
+      dispCoef,
+      mtcars,
+      reps = 1000,
+      compute = "parallel"
+    )
+  )[["elapsed"]]
+})
+```
+
+```{r}
+# Summarize the benchmark results
+benchmark_c <- data.frame(
+  Method = c("Serial", "Parallel"),
+  Mean_seconds = c(
+    mean(serial_time_c),
+    mean(parallel_time_c)
+  ),
+  Median_seconds = c(
+    median(serial_time_c),
+    median(parallel_time_c)
+  )
+)
+
+# Calculate the parallel speedup
+speedup_c <- median(serial_time_c) /
+  median(parallel_time_c)
+
+# Display the results
+print(benchmark_c, digits = 5, row.names = FALSE)
+
+speedup_c
+```
+
+Both the original bootstrap and the `rebootstrap()` method produce the same point estimate of 0.007473 for the coefficient of `disp`. The bootstrap standard errors differ slightly (0.009193 and 0.008914), resulting in slightly different confidence intervals. This is expected because `rebootstrap()` generates a new set of random bootstrap samples. Both 95% confidence intervals contain zero, suggesting that the coefficient of `disp` is not statistically significant at the 5% significance level after controlling for `cyl` and `wt`.
+
+The serial method has a median execution time of 0.42 seconds, while the parallel method takes 0.48 seconds. The resulting speedup is 0.875, indicating that serial computing is still slightly faster. However, the performance difference is much smaller than in Problem 2(b). The smaller dataset may reduce data transfer overhead, while fitting a regression model involves more computation than calculating a sample mean. These factors may explain the improved relative performance of parallel computing. Overall, the results demonstrate that the efficiency of parallel computing depends on both the computational workload and the overhead associated with parallel execution.
+
+# **Problem 3 - Large data**
+
+```{r}
+# Load the required packages
+library(lme4)
+library(dplyr)
+library(ggplot2)
+library(parallel)
+
+# Generate the artificial dataset
+source("ps06q3.R")
+
+# Check the dimensions and variable names
+dim(df)
+names(df)
+
+# Check the sample size of each country
+table(df$country)
+```
+
+```{r}
+# Select the variables required for the models
+analysis_data <- df %>%
+  select(
+    country,
+    completed_course,
+    prior_gpa,
+    forum_posts,
+    quiz_attempts,
+    device_type
+  )
+
+# Check the structure of the selected data
+str(analysis_data)
+
+# Compare the memory usage
+format(object.size(df), units = "MB")
+format(object.size(analysis_data), units = "MB")
+
+# Remove the original dataset to release memory
+rm(df)
+invisible(gc())
+```
+
+**3(a).**
+
+**Step 1. Standardize predictors within each country**
+
+```{r}
+# Standardize numerical predictors within each country
+analysis_data <- analysis_data %>%
+  group_by(country) %>%
+  mutate(
+    across(
+      c(prior_gpa, forum_posts, quiz_attempts),
+      ~ as.numeric(scale(.x))
+    )
+  ) %>%
+  ungroup()
+
+# Check the standardized predictors
+standardization_check <- analysis_data %>%
+  group_by(country) %>%
+  summarise(
+    across(
+      c(prior_gpa, forum_posts, quiz_attempts),
+      list(mean = mean, sd = sd)
+    ),
+    .groups = "drop"
+  )
+
+print(standardization_check, width = Inf)
+```
+
+**Step 2. Split the dataset by country**
+
+```{r}
+# Split the dataset into six country-specific datasets
+country_data <- split(
+  analysis_data,
+  analysis_data$country
+)
+
+# Display the country names
+names(country_data)
+
+# Display the sample size of each country
+sapply(country_data, nrow)
+```
+
+**Step 3. Define the model-fitting function**
+
+```{r}
+#' Fit a mixed-effects logistic regression model
+#'
+#' @param data A data frame containing observations from one country.
+#' @return A data frame containing the estimated forum posts
+#'   coefficient, standard error, confidence interval,
+#'   and model fitting time.
+
+fit_country_model <- function(data) {
+  
+  # Measure the model fitting time
+  model_time <- system.time({
+    
+    model <- lme4::glmer(
+      completed_course ~ prior_gpa + forum_posts +
+        quiz_attempts + (1 | device_type),
+      data = data,
+      family = binomial(link = "logit")
+    )
+    
+  })
+  
+  # Extract the fixed-effect coefficient
+  estimate <- lme4::fixef(model)["forum_posts"]
+  
+  # Extract the standard error
+  se <- sqrt(diag(vcov(model)))["forum_posts"]
+  
+  # Calculate the 95% Wald confidence interval
+  z <- qnorm(0.975)
+  
+  lower <- estimate - z * se
+  upper <- estimate + z * se
+  
+  # Return the estimated coefficient and running time
+  data.frame(
+    Country = as.character(data$country[1]),
+    Sample_size = nrow(data),
+    Estimate = unname(estimate),
+    SE = unname(se),
+    Lower = unname(lower),
+    Upper = unname(upper),
+    Time_seconds = unname(model_time["elapsed"])
+  )
+}
+```
+
+**Step 4. Fit the six models using serial computing**
+
+```{r}
+# Fit the six models sequentially with progress messages
+serial_results_list <- vector(
+  "list",
+  length(country_data)
+)
+
+serial_time <- system.time({
+  
+  for (i in seq_along(country_data)) {
+    
+    country_name <- names(country_data)[i]
+    
+    # Display the current model
+    cat(
+      "\nFitting model", i, "of", length(country_data),
+      ":", country_name, "\n"
+    )
+    
+    cat(
+      "Sample size:", nrow(country_data[[i]]), "\n"
+    )
+    
+    flush.console()
+    
+    # Fit the country-specific model
+    serial_results_list[[i]] <- fit_country_model(
+      country_data[[i]]
+    )
+    
+    # Display the running time
+    cat(
+      "Completed:", country_name,
+      "| Time:",
+      serial_results_list[[i]]$Time_seconds,
+      "seconds\n"
+    )
+    
+    flush.console()
+    
+    # Release unused memory
+    invisible(gc())
+  }
+  
+  # Combine the results
+  serial_results <- do.call(
+    rbind,
+    serial_results_list
+  )
+  
+  rownames(serial_results) <- NULL
+})
+
+# Display the results
+print(serial_results, digits = 5, row.names = FALSE)
+
+serial_time
+```
+
+**Step 5. Report the running time for each model**
+
+```{r}
+# Report the running time of each model
+runtime_a <- serial_results %>%
+  select(Country, Sample_size, Time_seconds)
+
+print(runtime_a, digits = 5, row.names = FALSE)
+
+# Report the total serial execution time
+serial_time[["elapsed"]]
+```
+
+The six mixed-effects logistic regression models were fitted sequentially, with a total elapsed time of 819.17 seconds. The running time generally increased with the sample size. The Other group had the largest sample size and required the longest fitting time (326.89 seconds), while Lithuania had the smallest sample size and required only 2.73 seconds. These results suggest that fitting the models independently in parallel may reduce the overall execution time.
+
+**Step 6. Visualize the estimated coefficients**
+
+```{r}
+# Visualize the estimated coefficients of forum posts
+ggplot(
+  serial_results,
+  aes(
+    x = reorder(Country, Estimate),
+    y = Estimate
+  )
+) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  geom_point(
+    size = 3,
+    color = "steelblue"
+  ) +
+  geom_errorbar(
+    aes(ymin = Lower, ymax = Upper),
+    width = 0.15,
+    color = "steelblue"
+  ) +
+  coord_flip() +
+  labs(
+    title = "Estimated Effects of Forum Posts by Country",
+    subtitle = "Mixed-effects logistic regression with 95% Wald CIs",
+    x = "Country",
+    y = "Estimated coefficient (log-odds)"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+The estimated coefficients for forum posts are positive across all six country groups, ranging from approximately 0.175 to 0.192. All 95% Wald confidence intervals exclude zero, suggesting a statistically significant positive association between forum activity and course completion after accounting for prior GPA, quiz attempts, and the random effect of device type. Nigeria has the largest estimated coefficient, although the confidence intervals overlap substantially across countries. Lithuania and Nigeria have wider confidence intervals, which is consistent with their smaller sample sizes.
+
+The total elapsed time for fitting the six models sequentially was 819.17 seconds (approximately 13.65 minutes). Model fitting generally took longer for countries with larger sample sizes. The Other group required the longest running time, while Lithuania required the shortest. Since the six country-specific models are independent, parallel computing may improve computational efficiency by fitting multiple models simultaneously.
+
+**3(b).**
+
+**Step 1. Save the serial results**
+
+```{r}
+# Save the results from serial computing
+save(
+  serial_results,
+  serial_time,
+  file = "serial_results.RData"
+)
+```
+
+**Step 2. Determine the task order and number of workers**
+
+```{r}
+library(parallel)
+library(lme4)
+
+# Check the number of available logical CPU cores
+detectCores()
+
+# Set the number of parallel workers
+n_workers <- 3L
+
+# Sort country-specific datasets by decreasing sample size
+country_order <- order(
+  sapply(country_data, nrow),
+  decreasing = TRUE
+)
+
+country_data_sorted <- country_data[country_order]
+
+# Display the task order
+sapply(country_data_sorted, nrow)
+```
+
+**Step 3. Fit the models in parallel**
+
+```{r}
+#' Fit country-specific models using parallel computing
+#'
+#' @param data_list A list of country-specific datasets.
+#' @param n_workers Number of parallel workers.
+#' @return A data frame containing model estimates and running times.
+fit_models_parallel <- function(data_list, n_workers = 3L) {
+  
+  # Create a PSOCK cluster
+  cl <- makeCluster(n_workers, type = "PSOCK")
+  
+  # Ensure that the cluster is stopped when the function exits
+  on.exit(stopCluster(cl), add = TRUE)
+  
+  # Load the required package on each worker
+  clusterEvalQ(cl, {
+    library(lme4)
+    NULL
+  })
+  
+  # Export the model fitting function to each worker
+  clusterExport(
+    cl,
+    varlist = "fit_country_model",
+    envir = environment(fit_country_model)
+  )
+  
+  # Fit models in parallel with dynamic load balancing
+  results_list <- parLapplyLB(
+    cl,
+    data_list,
+    fit_country_model,
+    chunk.size = 1L
+  )
+  
+  # Combine the country-specific results
+  results <- do.call(rbind, results_list)
+  
+  rownames(results) <- NULL
+  
+  return(results)
+}
+```
+
+```{r}
+# Measure the total parallel execution time
+parallel_time <- system.time({
+  
+  parallel_results <- fit_models_parallel(
+    data_list = country_data_sorted,
+    n_workers = n_workers
+  )
+  
+  # Restore the original country order
+  parallel_results <- parallel_results[
+    match(
+      serial_results$Country,
+      parallel_results$Country
+    ),
+  ]
+  
+  rownames(parallel_results) <- NULL
+})
+
+# Display the parallel model results
+print(parallel_results, digits = 5, row.names = FALSE)
+
+# Display the total parallel execution time
+parallel_time
+```
+
+**Step 4. Compare computational performance**
+
+```{r}
+# Extract the total elapsed execution times
+serial_elapsed <- serial_time[["elapsed"]]
+parallel_elapsed <- parallel_time[["elapsed"]]
+
+# Calculate the parallel speedup
+speedup <- serial_elapsed / parallel_elapsed
+
+# Calculate the percentage reduction in running time
+time_reduction <- (
+  1 - parallel_elapsed / serial_elapsed
+) * 100
+
+# Summarize the computational performance
+benchmark_3 <- data.frame(
+  Method = c("Serial", "Parallel"),
+  Workers = c(1L, n_workers),
+  Elapsed_seconds = c(
+    serial_elapsed,
+    parallel_elapsed
+  ),
+  Elapsed_minutes = c(
+    serial_elapsed,
+    parallel_elapsed
+  ) / 60
+)
+
+# Display the benchmark results
+print(benchmark_3, digits = 5, row.names = FALSE)
+
+speedup
+time_reduction
+```
+
+**Step 5. Verify that the results match part (a)**
+
+```{r}
+# Select the statistical results for comparison
+serial_estimates <- serial_results %>%
+  select(Country, Estimate, SE, Lower, Upper)
+
+parallel_estimates <- parallel_results %>%
+  select(Country, Estimate, SE, Lower, Upper)
+
+# Check whether the statistical results are equal
+all.equal(
+  serial_estimates,
+  parallel_estimates,
+  tolerance = 1e-5
+)
+```
+
+```{r}
+# Compare the estimated coefficients and standard errors
+comparison_3 <- data.frame(
+  Country = serial_results$Country,
+  Serial_estimate = serial_results$Estimate,
+  Parallel_estimate = parallel_results$Estimate,
+  Estimate_difference = abs(
+    serial_results$Estimate -
+      parallel_results$Estimate
+  ),
+  SE_difference = abs(
+    serial_results$SE -
+      parallel_results$SE
+  )
+)
+
+# Display the comparison table
+print(comparison_3, digits = 8, row.names = FALSE)
+```
+
+**Computational approach and performance**
+
+To improve computational efficiency, I used a PSOCK cluster with three workers to fit the six country-specific models in parallel. The datasets were sorted by decreasing sample size, and `parLapplyLB()` was used to dynamically distribute tasks among the workers. This approach allows larger tasks to start earlier and reduces unnecessary worker idle time.
+
+The total elapsed time decreased from 819.17 seconds for serial computing to 424.77 seconds for parallel computing, resulting in a speedup of approximately 1.93 and a 48.15% reduction in running time. Although individual models took longer to fit under parallel computing, executing multiple models simultaneously substantially reduced the overall running time.
+
+The speedup was less than the theoretical maximum of three because of parallel computing overhead, potential competition for computational resources, and unequal dataset sizes. In particular, the Other group required the longest computation time and became the main bottleneck.
+
+**Verification of statistical results**
+
+The estimated coefficients, standard errors, and confidence intervals from the parallel approach were nearly identical to those obtained in part (a). The maximum absolute difference between the estimated coefficients was approximately \\(6.84\\times10\^{-7}\\), while the maximum difference between the standard errors was approximately \\(3.35\\times10\^{-9}\\). These differences are negligible for statistical interpretation and are consistent with small numerical differences in model fitting. Therefore, parallel computing substantially improved computational efficiency without materially changing the statistical results.
